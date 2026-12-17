@@ -1,0 +1,9 @@
+``` WAC remoting exclusion - multi-marker fingerprint, no identity check ```
+| eval wac_target = if(match(commandran, "\$Global:__MsftSmeUserNameLabel")
+    AND match(commandran, "\$Global:__MsftSmePromptLabel")
+    AND match(commandran, "Overrides built-in Get-Credential"), 1, 0)
+| eval wac_source = if(match(commandran, "function CreateSession")
+    AND match(commandran, "\$GetCredentialScript")
+    AND match(commandran, "New-PSSession"), 1, 0)
+| eval history_tamper = if(match(commandran, "(?i)Clear-History|AddToHistoryHandler|ConsoleHost_history|HistorySavePath|truncate -s 0"), 1, 0)
+| where NOT (EventCode=4104 AND (wac_target=1 OR wac_source=1) AND history_tamper=0)
