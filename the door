@@ -1,0 +1,82 @@
+2. Compiler starts since November 24
+`sysmon` `sysmon_indexes` EventCode=1 earliest="11/24/2026:00:00:00"
+    host IN ("HOST-A*","HOST-B*","HOST-C*","HOST-D*") "w3wp.exe" ("vbc.exe" OR "csc.exe")
+| eval ParentImage=lower(ParentImage), Image=lower(Image)
+| where like(ParentImage,"%w3wp.exe") AND (like(Image,"%vbc.exe") OR like(Image,"%csc.exe"))
+| eval when=strftime(_time,"%Y-%m-%d %H:%M:%S.%3N %z")
+| sort 0 _time
+| table when host User Image CommandLine ProcessGuid ParentProcessGuid
+
+
+3. Compiler starts matched to exploit requests
+(`nemesiis_iis_indexes` sourcetype=iis s_ip IN ("IP-A","IP-B","IP-C","IP-D") ("webadmin" OR "winsxs"))
+ OR (`sysmon` `sysmon_indexes` EventCode=1 host IN ("HOST-A*","HOST-B*","HOST-C*","HOST-D*") "w3wp.exe" ("vbc.exe" OR "csc.exe"))
+ earliest="12/08/2026:00:00:00"
+| eval server=case(s_ip="IP-A" OR match(host,"(?i)^HOST-A"),"A", s_ip="IP-B" OR match(host,"(?i)^HOST-B"),"B",
+                   s_ip="IP-C" OR match(host,"(?i)^HOST-C"),"C", s_ip="IP-D" OR match(host,"(?i)^HOST-D"),"D")
+| eval is_req=if(sourcetype="iis" AND match(lower(cs_uri_stem),"winsxs|aspnet[_-]?webadmin"),1,0)
+| eval is_comp=if(like(lower(ParentImage),"%w3wp.exe") AND match(lower(Image),"(vbc|csc)\.exe$"),1,0)
+| where is_req=1 OR is_comp=1
+| eval req_time=if(is_req=1,_time,null()), req_src=if(is_req=1,c_ip." / ".sc_status,null())
+| sort 0 server _time
+| streamstats last(req_time) as prev_req last(req_src) as prev_src by server
+| reverse
+| streamstats last(req_time) as next_req last(req_src) as next_src by server
+| where is_comp=1
+| eval sec_since_prev=round(_time-prev_req,1), sec_to_next=round(next_req-_time,1)
+| eval result=if(sec_since_prev<=120 OR sec_to_next<=5,"MATCHED","NOT MATCHED")
+| sort 0 _time
+| table _time server Image sec_since_prev prev_src sec_to_next next_src result
+
+
+4. Exploit requests by source and status
+`nemesiis_iis_indexes` sourcetype=iis earliest="12/08/2026:00:00:00" ("webadmin" OR "winsxs")
+| eval stem=lower(cs_uri_stem)
+| where match(stem,"winsxs|aspnet[_-]?webadmin")
+| eval cookieless=if(match(stem,"/\((s|x)\("),1,0)
+| eval injected=if(match(stem,"[\x{201c}\x{201d}\x{ff02}\x{2028}\x{2029}]|shared sub|httpcontext|process\.start"),1,0)
+| bin _time span=1m as minute
+| stats count dc(minute) as active_minutes sum(cookieless) as cookieless sum(injected) as injected
+        min(_time) as first max(_time) as last values(sc_status) as statuses values(index) as indexes by s_ip c_ip
+| convert ctime(first) ctime(last)
+| sort - count
+
+
+5. ASP.NET error details
+`winevent_indexes` EventCode=1309 earliest="12/08/2026:00:00:00" host IN ("HOST-A*","HOST-B*","HOST-C*","HOST-D*")
+| rex "Exception type:\s*(?<ex_type>[^\r\n]+)"
+| rex "Exception message:\s*(?<ex_msg>[^\r\n]+)"
+| rex "Request path:\s*(?<req_path>[^\r\n]+)"
+| rex "User host address:\s*(?<src>[^\r\n]+)"
+| sort 0 _time
+| table _time host src ex_type ex_msg req_path
+
+
+6. Everything the IIS worker started
+`sysmon` `sysmon_indexes` EventCode=1 earliest="11/24/2026:00:00:00"
+    host IN ("HOST-A*","HOST-B*","HOST-C*","HOST-D*") "w3wp.exe"
+| where like(lower(ParentImage),"%w3wp.exe")
+| stats count min(_time) as first max(_time) as last values(CommandLine) as commands by host Image
+| convert ctime(first) ctime(last)
+
+
+7. IIS index coverage
+| tstats count dc(host) as hosts dc(s_ip) as server_ips WHERE index=* sourcetype=iis earliest=-24h BY index
+| sort - count
+
+
+8. IIS worker starts since November 24
+`sysmon` `sysmon_indexes` EventCode=1 earliest="11/24/2026:00:00:00"
+    host IN ("HOST-A*","HOST-B*","HOST-C*","HOST-D*") "w3wp.exe"
+| where like(lower(Image),"%w3wp.exe")
+| rex field=CommandLine "-ap\s+\"(?<app_pool>[^\"]+)\""
+| table _time host app_pool ProcessGuid
+| sort 0 _time
+
+
+9. What was compiled
+`sysmon` `sysmon_indexes` EventCode=11 earliest="12/13/2026:00:00:00"
+    host IN ("HOST-A*","HOST-B*","HOST-C*","HOST-D*") "92c7e946"
+| where match(lower(TargetFilename),"\.(compiled|dll|vb|aspx|ashx|asmx)$")
+| table _time host Image TargetFilename
+| sort 0 _time
