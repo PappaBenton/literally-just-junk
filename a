@@ -1,0 +1,15 @@
+| eval site=mvindex(ClientRequestHost,0), src=mvindex(ClientIP,0), st=mvindex(EdgeResponseStatus,0), sz=mvindex(EdgeResponseBodyBytes,0), u0=mvindex(ClientRequestURI,0)
+| where in(site,"<enter_site>")
+| eval u1=coalesce(urldecode(u0),u0), u2=lower(coalesce(urldecode(u1),u1))
+| rex field=u2 "\?(?<q>.*)"
+| rex field=q max_match=0 "(?<asked>pass|mail|secret|token|key|hash|private)"
+| where isnotnull(asked)
+| fillnull value="none" st sz
+| stats count as n min(_time) as f max(_time) as l values(asked) as asked by site src st sz
+| sort 0 - n
+| eval answer=st." / ".sz." bytes x".n
+| stats sum(n) as requests min(f) as f max(l) as l values(asked) as asked list(answer) as answers by site src
+| eval f_utc=strftime(2*f-strptime(strftime(f,"%Y-%m-%d %H:%M:%S")." +0000","%Y-%m-%d %H:%M:%S %z"),"%Y-%m-%dT%H:%M:%SZ")
+| eval l_utc=strftime(2*l-strptime(strftime(l,"%Y-%m-%d %H:%M:%S")." +0000","%Y-%m-%d %H:%M:%S %z"),"%Y-%m-%dT%H:%M:%SZ")
+| eval f_local=strftime(f,"%Y-%m-%d %H:%M:%S %z")
+| fields - f l | sort 0 - requests
