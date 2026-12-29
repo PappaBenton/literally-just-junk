@@ -1,0 +1,41 @@
+$p='C:\Users\xxx\OneDrive\Documents\xxx.xlsm'
+$f=Get-Item -LiteralPath $p
+"Created {0:u} | Modified {1:u} | {2} bytes" -f $f.CreationTimeUtc,$f.LastWriteTimeUtc,$f.Length
+"--- MOTW"
+Get-Content -LiteralPath $p -Stream Zone.Identifier -ErrorAction SilentlyContinue
+Add-Type -AssemblyName System.IO.Compression
+$s=[IO.File]::Open($p,'Open','Read','ReadWrite')
+$z=New-Object IO.Compression.ZipArchive($s)
+"--- PROPERTIES"
+$r=New-Object IO.StreamReader($z.GetEntry('docProps/core.xml').Open())
+$r.ReadToEnd(); $r.Close()
+function Expand-Vba([byte[]]$b,[int]$i){
+ $o=New-Object 'System.Collections.Generic.List[byte]'; $i++
+ while($i+2 -le $b.Length){
+  $h=[int][BitConverter]::ToUInt16($b,$i)
+  if((($h -shr 12) -band 7) -ne 3){break}
+  $e=[Math]::Min($b.Length,$i+($h -band 0xFFF)+3); $i+=2; $st=$o.Count
+  if(($h -band 0x8000) -eq 0){ while($i -lt $e){$o.Add($b[$i]);$i++}; continue }
+  while($i -lt $e){
+   $fl=[int]$b[$i]; $i++
+   for($k=0;$k -lt 8 -and $i -lt $e;$k++){
+    if(($fl -shr $k) -band 1){
+     $t=[int][BitConverter]::ToUInt16($b,$i); $i+=2
+     $d=$o.Count-$st; $c=4; while((1 -shl $c) -lt $d){$c++}
+     $n=($t -band (0xFFFF -shr $c))+3; $q=($t -shr (16-$c))+1
+     for($j=0;$j -lt $n;$j++){$o.Add($o[$o.Count-$q])}
+    } else {$o.Add($b[$i]);$i++}
+   }
+  }
+ }
+ [Text.Encoding]::GetEncoding(28591).GetString($o.ToArray())
+}
+$v=$z.Entries | Where-Object {$_.FullName -like '*vbaProject.bin'} | Select-Object -First 1
+if(-not $v){'No VBA project found'}else{
+ $m=New-Object IO.MemoryStream; $x=$v.Open(); $x.CopyTo($m); $x.Close(); $b=$m.ToArray()
+ $raw=[Text.Encoding]::GetEncoding(28591).GetString($b)
+ $hits=[regex]::Matches($raw,'\x00Attribut')
+ "--- VBA: $($hits.Count) modules"
+ foreach($a in $hits){ "===== MODULE"; try{Expand-Vba $b ($a.Index-3)}catch{"Could not unpack: $_"} }
+}
+$z.Dispose(); $s.Close()
